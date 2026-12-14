@@ -269,7 +269,10 @@
           if (e.data && e.data.size > 0) recordedChunks.push(e.data);
         };
         mediaRecorder.onstop = async () => {
-          if (recordedChunks.length === 0) return;
+          if (recordedChunks.length === 0) {
+            setError('No recorded audio data. Try again or speak for a moment before clicking Stop.');
+            return;
+          }
           const blob = new Blob(recordedChunks, { type: 'audio/webm' });
           const arrayBuffer = await blob.arrayBuffer();
           const audioBuffer = await new AudioContext().decodeAudioData(arrayBuffer);
@@ -278,7 +281,7 @@
           sendFileForTranscription(wavFile);
         };
 
-        mediaRecorder.start(1000);
+        mediaRecorder.start(100);
         recStatus.textContent = 'Recording… (click Stop or wait for 5 s)';
         stopBtn.disabled = false;
         stopBtn.hidden = false;
