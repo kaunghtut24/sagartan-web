@@ -33,6 +33,7 @@
 
 <div class="row" style="gap:1rem; align-items:flex-end;">
   <button id="recordBtn" disabled>Record</button>
+  <button id="stopBtn" disabled hidden>Stop</button>
   <span id="recStatus" class="hint">Click Record (or upload a file)</span>
 </div>
 
@@ -62,10 +63,18 @@
   // Recording state (module scope so cleanup can reach it)
   let mediaRecorder = null;
   let stream = null;
+  let stopBtn = document.getElementById('stopBtn');
 
   function setError(message) {
     errorEl.textContent = message || '';
   }
+
+  // Stop button: ends a recording manually (also enabled at the 5 s cap).
+  stopBtn.addEventListener('click', () => {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      mediaRecorder.stop();
+    }
+  });
 
   // ---- File input ----
   fileInput.addEventListener('change', () => {
@@ -149,6 +158,8 @@
         recordBtn.disabled = false;
         recStatus.textContent = 'Click Record (or upload a file)';
         recStatus.classList.remove('recording');
+        stopBtn.disabled = true;
+        stopBtn.hidden = true;
         if (mediaRecorder) {
           mediaRecorder.stop();
           mediaRecorder = null;
@@ -202,7 +213,9 @@
         };
 
         mediaRecorder.start(1000);
-        recStatus.textContent = 'Recording… (max 5 s)';
+        recStatus.textContent = 'Recording… (click Stop or wait for 5 s)';
+        stopBtn.disabled = false;
+        stopBtn.hidden = false;
 
         // Auto-stop after 5 s
         setTimeout(() => {
