@@ -11,6 +11,7 @@
   button { padding: .45rem 1rem; font-size: 1rem; cursor: pointer; }
   button:disabled { cursor: not-allowed; opacity: .5; }
   #status { color: #555; min-height: 1.2em; }
+#progress { color: #555; min-height: 1.2em; display: none; }
   #error { color: #b00020; white-space: pre-wrap; }
   #health { color: #555; font-size: .9rem; white-space: pre-wrap; }
   textarea { width: 100%; font-size: 1.05rem; }
@@ -39,6 +40,7 @@
 
 <div id="status"></div>
 <div id="error"></div>
+<div id="progress"></div>
 
 <label for="output">Transcript</label>
 <textarea id="output" rows="10" readonly placeholder="Transcribed text will appear here…"></textarea>
@@ -59,6 +61,29 @@
   const statusEl = document.getElementById('status');
   const errorEl = document.getElementById('error');
   const healthEl = document.getElementById('health');
+  const progressEl = document.getElementById('progress');
+
+  function showProgress(message) {
+    progressEl.textContent = message;
+    progressEl.style.display = 'block';
+  }
+
+  function hideProgress() {
+    progressEl.style.display = 'none';
+  }
+
+  // Shared response handling for transcribe results (file or mic uploads).
+  function applyTranscribeResult(payload) {
+    hideProgress();
+    output.value = payload.transcript || '';
+    copyBtn.disabled = !output.value;
+    const timings = payload.timings || {};
+    const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
+    statusEl.textContent =
+      `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
+      `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
+      (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
+  }
 
   // Recording state (module scope so cleanup can reach it)
   let mediaRecorder = null;
@@ -139,19 +164,11 @@
         }
         return res.json();
       })
-      .then(payload => {
-        output.value = payload.transcript || '';
-        copyBtn.disabled = !output.value;
-        const timings = payload.timings || {};
-        const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
-        statusEl.textContent =
-          `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
-          `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
-          (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
-      })
+      .then(payload => applyTranscribeResult(payload))
       .catch(err => {
         setError(err.message || 'Transcription failed.');
         statusEl.textContent = '';
+        hideProgress();
       })
       .finally(() => {
         transcribeBtn.disabled = !fileInput.files.length;
@@ -250,30 +267,35 @@
     const form = new FormData();
     form.append('audio', file);
 
-    fetch('/transcribe', { method: 'POST', body: form })
-      .then(res => {
-        if (!res.ok) {
-          return res.json().then(e => { throw new Error((e.error && e.error.message) || `HTTP ${res.status}`); });
-        }
-        return res.json();
-      })
-      .then(payload => {
-        output.value = payload.transcript || '';
-        copyBtn.disabled = !output.value;
-        const timings = payload.timings || {};
-        const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
-        statusEl.textContent =
-          `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
-          `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
-          (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
-      })
-      .catch(err => {
-        setError(String(err && err.message ? err.message : err));
+    // XHR so we can show upload progress for large files.
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/transcribe', true);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        showProgress(`Uploading ${file.name} ... ${pct}%`);
+      }
+    };
+    xhr.onload = () => {
+      let payload = null;
+      try { payload = JSON.parse(xhr.responseText); } catch (err) { /* leave null */ }
+      if (xhr.status >= 200 && xhr.status < 300 && payload && payload.transcript !== undefined) {
+        applyTranscribeResult(payload);
+      } else {
+        const message = (payload && payload.error && payload.error.message) || `Transcription failed (HTTP ${xhr.status}).`;
+        setError(message);
         statusEl.textContent = '';
-      })
-      .finally(() => {
-        transcribeBtn.disabled = !fileInput.files.length;
-      });
+        hideProgress();
+      }
+      transcribeBtn.disabled = !fileInput.files.length;
+    };
+    xhr.onerror = () => {
+      setError('Network error while uploading.');
+      statusEl.textContent = '';
+      hideProgress();
+      transcribeBtn.disabled = !fileInput.files.length;
+    };
+    xhr.send(form);
   });
 
   // Backend diagnostics on load
