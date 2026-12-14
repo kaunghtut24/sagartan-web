@@ -106,6 +106,22 @@
     errorEl.textContent = message || '';
   }
 
+  // Restore the recording UI to the idle state.
+  function resetRecordingUI() {
+    recStatus.textContent = 'Click Record (or upload a file)';
+    recStatus.classList.remove('recording');
+    stopBtn.disabled = true;
+    stopBtn.hidden = true;
+    recordBtn.disabled = false;
+    if (mediaRecorder) {
+      mediaRecorder = null;
+    }
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+    }
+  }
+
   // Stop button: ends a recording manually (also enabled at the 5 s cap).
   stopBtn.addEventListener('click', () => {
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
@@ -163,34 +179,33 @@
   });
 
   // ---- WAV encoder: 16-bit PCM mono @ 16kHz Float32 -> WAV Blob ----
+  // Standard 44-byte PCM WAV header:
+  //   0  "RIFF" | 4  riff size | 8  "WAVE"
+  //   12 "fmt " | 16 fmt size (16) | 20 format (1=PCM) | 22 channels
+  //   24 sampleRate | 28 byteRate | 32 blockAlign | 34 bitsPerSample
+  //   36 "data" | 40 data size | 44 <pcm bytes>
   function buildWAV(pcmData, sampleRate, numChannels) {
-    const header = new ArrayBuffer(44);
-    const view = new DataView(header);
-    view.setUint8(0, 0x52); // 'R'
-    view.setUint8(1, 0x49); // 'I'
-    view.setUint8(2, 0x46); // 'F'
-    view.setUint8(3, 0x46); // 'F'
-    view.setUint32(4, 36 + pcmData.length, true); // overall size
-    view.setUint8(8, 0x57); // 'W'
-    view.setUint8(9, 0x41); // 'A'
-    view.setUint8(10, 0x56); // 'V'
-    view.setUint8(11, 0x45); // 'E'
-    view.setUint32(12, 16, true); // fmt chunk size (PCM: 2+2+4+4+2+2)
-    view.setUint16(16, 1, true); // PCM
-    view.setUint16(18, numChannels, true);
-    view.setUint32(20, sampleRate, true);
-    view.setUint32(24, sampleRate * numChannels * 2, true); // byte rate
-    view.setUint16(26, numChannels * 2, true); // block align
-    view.setUint16(28, 16, true); // bits per sample
-    view.setUint32(32, 0x64617461, true); // 'data'
-    view.setUint32(36, pcmData.length, true); // data size
-
-    const wav = new Uint8Array(header);
-    const pcmView = new Uint8Array(pcmData);
-    const result = new Uint8Array(44 + pcmData.length);
-    result.set(wav);
-    result.set(pcmView, 44);
-    return result;
+    const dataSize = pcmData.length;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+    const ascii = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    ascii(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    view.setUint32(16, 16, true); // fmt subchunk size (PCM)
+    view.setUint16(20, 1, true); // audio format = PCM
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * numChannels * 2, true); // byte rate
+    view.setUint16(32, numChannels * 2, true); // block align
+    view.setUint16(34, 16, true); // bits per sample
+    ascii(36, 'data');
+    view.setUint32(40, dataSize, true);
+    new Uint8Array(buffer, 44).set(new Uint8Array(pcmData));
+    return new Uint8Array(buffer);
   }
 
   // Convert an AudioBuffer (from decodeAudioData) to a WAV Blob (16-bit PCM).
@@ -230,19 +245,7 @@
       })
       .finally(() => {
         transcribeBtn.disabled = !fileInput.files.length;
-        recordBtn.disabled = false;
-        recStatus.textContent = 'Click Record (or upload a file)';
-        recStatus.classList.remove('recording');
-        stopBtn.disabled = true;
-        stopBtn.hidden = true;
-        if (mediaRecorder) {
-          mediaRecorder.stop();
-          mediaRecorder = null;
-        }
-        if (stream) {
-          stream.getTracks().forEach(t => t.stop());
-          stream = null;
-        }
+        resetRecordingUI();
       });
   }
 
@@ -271,14 +274,20 @@
         mediaRecorder.onstop = async () => {
           if (recordedChunks.length === 0) {
             setError('No recorded audio data. Try again or speak for a moment before clicking Stop.');
+            resetRecordingUI();
             return;
           }
-          const blob = new Blob(recordedChunks, { type: 'audio/webm' });
-          const arrayBuffer = await blob.arrayBuffer();
-          const audioBuffer = await new AudioContext().decodeAudioData(arrayBuffer);
-          const wavBlob = audioBufferToWavBlob(audioBuffer);
-          const wavFile = new File([wavBlob], 'recording.wav', { type: 'audio/wav' });
-          sendFileForTranscription(wavFile);
+          try {
+            const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+            const arrayBuffer = await blob.arrayBuffer();
+            const audioBuffer = await new AudioContext().decodeAudioData(arrayBuffer);
+            const wavBlob = audioBufferToWavBlob(audioBuffer);
+            const wavFile = new File([wavBlob], 'recording.wav', { type: 'audio/wav' });
+            sendFileForTranscription(wavFile);
+          } catch (err) {
+            setError('Could not decode the recorded audio: ' + (err && err.message ? err.message : err));
+            resetRecordingUI();
+          }
         };
 
         mediaRecorder.start(100);
