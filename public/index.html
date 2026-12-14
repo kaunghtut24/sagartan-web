@@ -47,6 +47,11 @@
 <label for="output">Transcript</label>
 <textarea id="output" rows="10" readonly placeholder="Transcribed text will appear here…"></textarea>
 
+<details id="details" style="display:none; margin-top:.5rem;">
+  <summary class="hint">Details</summary>
+  <pre id="detailsBody" style="font-size:.82rem; white-space:pre-wrap; color:#555;"></pre>
+</details>
+
 <p class="hint">
   Runs entirely on this machine. Model: Raj 0.6B (Qwen3-ASR). Inference is
   process-per-request, so allow a few seconds per second of audio. Very long
@@ -66,6 +71,8 @@
   const errorEl = document.getElementById('error');
   const healthEl = document.getElementById('health');
   const progressEl = document.getElementById('progress');
+  const detailsEl = document.getElementById('details');
+  const detailsBody = document.getElementById('detailsBody');
 
   function showProgress(message) {
     progressEl.textContent = message;
@@ -85,10 +92,40 @@
     exportMdBtn.disabled = !hasText;
   }
 
+  // Render the structured audio/timing metadata returned by /transcribe.
+  function renderDetails(payload) {
+    const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '—');
+    const lines = [];
+    lines.push(`Request:  ${payload.requestId || '—'}`);
+    lines.push(`Model:    ${payload.modelName || '—'} (${payload.backendId || '—'})`);
+    const a = payload.audio || {};
+    lines.push(`Audio:    format=${a.format || '—'} (via ${a.formatSource || '—'}), ` +
+      `strategy=${a.strategy || '—'}, ffmpeg=${a.normalizedByFfmpeg ? 'yes' : 'no'}`);
+    const t = payload.timings || {};
+    lines.push('');
+    lines.push('Timings:');
+    lines.push(`  total        ${fmt(t.totalMs)}`);
+    lines.push(`  upload       ${fmt(t.uploadMs)}`);
+    lines.push(`  parse        ${fmt(t.parseMs)}`);
+    lines.push(`  prepare      ${fmt(t.prepareMs)}`);
+    lines.push(`  queue wait   ${fmt(t.queueWaitMs)}`);
+    lines.push(`  transcribe   ${fmt(t.transcribeMs)}`);
+    if (typeof t.backendMs === 'number') lines.push(`  backend      ${fmt(t.backendMs)}`);
+    if (Array.isArray(t.audioStages) && t.audioStages.length) {
+      lines.push('  audio stages:');
+      for (const s of t.audioStages) {
+        lines.push(`    ${s.name}: ${s.durationMs} ms (${s.status})`);
+      }
+    }
+    detailsBody.textContent = lines.join('\n');
+    detailsEl.style.display = 'block';
+  }
+
   function applyTranscribeResult(payload) {
     hideProgress();
     output.value = payload.transcript || '';
     updateTranscriptButtons();
+    renderDetails(payload);
     const timings = payload.timings || {};
     const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
     statusEl.textContent =
@@ -253,6 +290,8 @@
   function recordAndTranscribe() {
     transcribeBtn.disabled = true;
     recordBtn.disabled = true;
+    output.value = '';
+    detailsEl.style.display = 'none';
     recStatus.textContent = 'Listening…';
     recStatus.classList.add('recording');
 
@@ -321,6 +360,7 @@
     if (!file) return;
     setError('');
     output.value = '';
+    detailsEl.style.display = 'none';
     copyBtn.disabled = true;
     exportTxtBtn.disabled = true;
     exportMdBtn.disabled = true;
