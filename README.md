@@ -1,22 +1,47 @@
 # SagarTan Web — Windows MVP
 
-A **local, localhost-only** web version of SagarTan's file transcription,
-built to run on Windows with nothing but Node.js: pick an audio file →
-Transcribe → read/copy the Burmese/English transcript.
+A **local, localhost-only** web version of SagarTan's transcription,
+built to run on Windows with nothing but Node.js:
+
+- **File transcription** — pick a WAV/MP3/FLAC (or any format if ffmpeg is installed) → Transcribe.
+- **Microphone transcription** — click Record, speak, click Stop.
+- **Copy** the transcript to the clipboard, or **Export** it as `.txt` / `.md`.
+
+All Burmese/English transcription runs locally through Raj 0.6B (Qwen3-ASR)
+via llama.cpp. Nothing leaves the machine.
 
 This is **not** a port of the macOS app. The Swift app is untouched; this
 folder reuses its model choice (Raj 0.6B) and parsing behavior behind a
 backend interface so engines can be swapped without touching the UI/server.
 
-## Run
+## Quick start (Windows)
 
-Requires Node.js ≥ 18 on PATH. No `npm install` needed (zero dependencies).
+1. Install Node.js ≥ 18 from <https://nodejs.org/> (or extract the portable
+   build anywhere and put it on PATH).
 
-```powershell
-cd sagartan-web
-npm run download-assets   # once: llama.cpp Windows build + Raj 0.6B GGUF (~875 MB, into ignored runtime/)
-npm start                 # http://localhost:3000/
-```
+2. Double-click **`start.bat`** in this folder.
+
+   On first run, `start.bat` will:
+   - check Node.js is available,
+   - download the llama.cpp Windows build + Raj 0.6B GGUF (~875 MB) into the
+     ignored `runtime/` tree (skipped on later runs),
+   - start the server and open <http://localhost:3000/> in your default browser.
+
+   To run manually instead:
+
+   ```powershell
+   npm run download-assets   # once: llama.cpp Windows build + Raj 0.6B GGUF (~875 MB, into ignored runtime/)
+   npm start                 # http://localhost:3000/
+   ```
+
+3. Use the page:
+   - **Transcribe** a file: pick a WAV/MP3/FLAC, click *Transcribe*, watch the
+     upload progress, then read the transcript.
+   - **Record** from the mic: click *Record*, speak, click *Stop* (or wait for
+     the 5 s auto-cap). The browser asks for microphone permission the first
+     time. Audio is captured via `MediaRecorder`, decoded with the Web Audio
+     API, and sent to the server as 16-bit PCM WAV.
+   - **Copy** the transcript to the clipboard, or **Export .txt / Export .md**.
 
 Runtime binaries and model files are **downloaded into the ignored
 `runtime/` tree** (`runtime/bin/llama/`, `runtime/models/raj-0.6b/`,
@@ -42,10 +67,12 @@ sniffed, so mislabeled extensions are fine).
 
 ## HTTP API
 
-- `GET /` — single-page UI.
+- `GET /` — single-page UI (file picker, Record/Stop, transcript, Copy/Export).
+- `GET /favicon.ico` — minimal transparent PNG (keeps DevTools quiet).
 - `GET /health` — selected backend availability (`ok`, `missing`, `details`, ffmpeg path).
 - `GET /capabilities` — schema v1: selected backend capabilities (formats,
-  languages, execution model), audio pipeline info, feature flags, limits.
+  languages, execution model, `liveMicrophone: true`), audio pipeline info,
+  feature flags, limits.
 - `POST /transcribe` (multipart field `audio`) → JSON:
   ```json
   { "requestId": "…", "transcript": "…", "modelName": "Raj 0.6B (Qwen3-ASR)",
@@ -55,30 +82,33 @@ sniffed, so mislabeled extensions are fine).
                  "queueWaitMs": 0.4, "transcribeMs": 40180.2, "backendMs": 40175.0,
                  "audioStages": [{ "name": "detect-format", "durationMs": 0.6, "status": "ok" }, …] } }
   ```
-  Errors: `{ "requestId": "…", "error": { "code": "…", "message": "…" } }`
-  (audio failures also carry `error.details.audioStages`). Every attempt
-  emits a structured JSON log line (`transcribe.completed` / `.failed`).
+  Errors: `{ "requestId": "…", "error": { "code": "…", "message": "…" } }`.
+  Audio failures also carry `error.details.audioStages`; empty-transcript
+  failures also carry `error.details.rawBackendOutput` (first 2 KB of
+  mtmd-cli stdout) to aid diagnosis. Every attempt emits a structured JSON
+  log line (`transcribe.completed` / `.failed`).
 
 ## Layout
 
 ```
 sagartan-web/
-  server.js                    HTTP server: /, /health, /capabilities, POST /transcribe
+  start.bat                   one-click launcher (checks Node, downloads assets, starts server, opens browser)
+  server.js                   HTTP server: /, /favicon.ico, /health, /capabilities, POST /transcribe
   lib/backends/
-    interface.js               TranscriptionBackend contract (the stable seam)
-    index.js                   registry: SAGARTAN_BACKEND -> backend instance
-    rajMtmd.js                 Raj via llama-mtmd-cli — TEMPORARY spike (see below)
+    interface.js              TranscriptionBackend contract (the stable seam)
+    index.js                  registry: SAGARTAN_BACKEND -> backend instance
+    rajMtmd.js                Raj via llama-mtmd-cli — TEMPORARY spike (see below)
   lib/audio/
-    sniff.js                   magic-byte format detection (wav/mp3/flac)
-    ffmpeg.js                  ffmpeg discovery + normalization invocation
-    pipeline.js                staged normalization pipeline (detect → decide → execute, timed)
+    sniff.js                  magic-byte format detection (wav/mp3/flac)
+    ffmpeg.js                 ffmpeg discovery + normalization invocation
+    pipeline.js               staged normalization pipeline (detect → decide → execute, timed)
     errors.js
   lib/multipart.js  lib/timing.js
-  public/index.html            single-page UI
-  scripts/download-assets.mjs  fetches llama.cpp + Raj GGUFs into runtime/
-  docs/backend-migration.md    spike → persistent llama-server plan + acceptance tests
-  runtime/                     downloaded binaries/models/cache/tmp (gitignored)
-  tools/ffmpeg/                optional user-supplied ffmpeg.exe (gitignored)
+  public/index.html           single-page UI (file + mic + copy + export)
+  scripts/download-assets.mjs fetches llama.cpp + Raj GGUFs into runtime/
+  docs/backend-migration.md   spike → persistent llama-server plan + acceptance tests
+  runtime/                    downloaded binaries/models/cache/tmp (gitignored)
+  tools/ffmpeg/               optional user-supplied ffmpeg.exe (gitignored)
 ```
 
 ## Backends
@@ -113,12 +143,13 @@ exits 0; transcript on stdout as `language None<asr_text><transcript>`
 - One transcription at a time (serialized; `queueWaitMs` in timings).
 - Long files may exceed the 8k context; segmentation is future work.
 - WAV/MP3/FLAC without ffmpeg; other formats need ffmpeg installed.
-- No live microphone, streaming partials, diarization, model picker,
-  Gemma cleanup, global hotkey, or paste-at-cursor.
+- Mic recording is capped at 5 s in this MVP; no streaming partials.
+- No diarization, model picker, Gemma cleanup, global hotkey, or
+  paste-at-cursor.
 
 ## Out of scope here
 
 Electron/desktop shell, tray, global shortcuts, paste automation,
-microphone capture, speaker diarization, cloud services, native port.
+speaker diarization, cloud services, native port.
 The backend interface + pipeline seams are designed so a future desktop
 wrapper can host this server/UI unchanged.
