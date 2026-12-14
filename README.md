@@ -58,7 +58,7 @@ sniffed, so mislabeled extensions are fine).
 | Variable | Default |
 |---|---|
 | `PORT` | `3000` |
-| `SAGARTAN_BACKEND` | `raj-mtmd` (see "Backends") |
+| `SAGARTAN_BACKEND` | `raj-server` (persistent; `raj-mtmd` = spike rollback) |
 | `SAGARTAN_MODEL` | `runtime/models/raj-0.6b/Raj-0.6B-Q8_0.gguf` |
 | `SAGARTAN_MMPROJ` | `runtime/models/raj-0.6b/mmproj-Raj-0.6B-Q8_0.gguf` |
 | `LLAMA_MTMD_CLI` | `runtime/bin/llama/llama-mtmd-cli[.exe]` |
@@ -97,7 +97,9 @@ sagartan-web/
   lib/backends/
     interface.js              TranscriptionBackend contract (the stable seam)
     index.js                  registry: SAGARTAN_BACKEND -> backend instance
-    rajMtmd.js                Raj via llama-mtmd-cli — TEMPORARY spike (see below)
+    common.js                 shared BackendError + <asr_text> parsing
+    rajServer.js              Raj via llama-server - DEFAULT, persistent
+    rajMtmd.js                Raj via llama-mtmd-cli - spike rollback (see below)
   lib/audio/
     sniff.js                  magic-byte format detection (wav/mp3/flac)
     ffmpeg.js                 ffmpeg discovery + normalization invocation
@@ -106,7 +108,7 @@ sagartan-web/
   lib/multipart.js  lib/timing.js
   public/index.html           single-page UI (file + mic + copy + export)
   scripts/download-assets.mjs fetches llama.cpp + Raj GGUFs into runtime/
-  docs/backend-migration.md   spike → persistent llama-server plan + acceptance tests
+  docs/backend-migration.md   verified contract, implementation + acceptance tests
   runtime/                    downloaded binaries/models/cache/tmp (gitignored)
   tools/ffmpeg/               optional user-supplied ffmpeg.exe (gitignored)
 ```
@@ -119,17 +121,18 @@ interface (`lib/backends/interface.js`): `checkAvailability()`,
 selected backend's `directInputFormats` capability, so passthrough vs.
 normalize decisions are backend-driven.
 
-**Current backend `raj-mtmd` is a temporary spike**: it spawns
-`llama-mtmd-cli` per request (model reloads every time — visible in
-`timings.backendMs`). It proved the Windows file→text path and stays as a
-fallback. The planned migration to a persistent `llama-server` backend
-behind the same interface — including the contract-verification checklist
-and acceptance tests — is documented in
+**Default backend `raj-server` is persistent**: it spawns one `llama-server`
+process (lazily, on first use) and reuses it — the model loads once instead of
+every request. `backendMs` now measures only the HTTP inference call (excludes
+model load). Warm transcriptions took ~2 s in testing vs ~40 s for the spike.
+`raj-mtmd` (process-per-request `llama-mtmd-cli`) is kept as a rollback/fallback:
+`SAGARTAN_BACKEND=raj-mtmd npm start`. The verified contract, implementation
+notes and acceptance tests are in
 [docs/backend-migration.md](docs/backend-migration.md). To add a backend:
 implement the interface, register a factory in `lib/backends/index.js`,
 select via `SAGARTAN_BACKEND`. No server/UI/pipeline changes needed.
 
-### Verified spike contract (2026-12-14)
+### Verified contracts (2026-12-14)
 
 `llama-mtmd-cli -m Raj-0.6B-Q8_0.gguf --mmproj mmproj-… --audio in.mp3 -p "<__media__>" -c 8192 -b 2048 -ub 2048`
 exits 0; transcript on stdout as `language None<asr_text><transcript>`
@@ -138,8 +141,8 @@ exits 0; transcript on stdout as `language None<asr_text><transcript>`
 
 ## Known limitations (intentional MVP scope)
 
-- Process-per-request spike backend (~30–40 s for a 4 s clip, mostly model
-  reload). Persistent backend is the documented next step.
+- First transcription after launch still pays model load (a few seconds),
+  hidden from `backendMs` but included in `totalMs`; later ones are warm.
 - One transcription at a time (serialized; `queueWaitMs` in timings).
 - Long files may exceed the 8k context; segmentation is future work.
 - WAV/MP3/FLAC without ffmpeg; other formats need ffmpeg installed.

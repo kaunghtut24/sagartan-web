@@ -10,8 +10,9 @@
  * The server depends only on the generic backend interface
  * (lib/backends/interface.js) and the audio normalization pipeline
  * (lib/audio/pipeline.js). The concrete engine is selected at startup via
- * SAGARTAN_BACKEND (default 'raj-mtmd', a temporary process-per-request
- * spike — see docs/backend-migration.md).
+ * SAGARTAN_BACKEND (default 'raj-server', the persistent llama-server
+ * backend - see docs/backend-migration.md; use 'raj-mtmd' to roll back to
+ * the process-per-request spike).
  *
  * Every transcription response carries structured timings:
  *   { totalMs, uploadMs, parseMs, prepareMs, queueWaitMs, transcribeMs,
@@ -39,7 +40,7 @@ const RUNTIME_TMP = path.join(__dirname, 'runtime', 'tmp');
 
 let backend;
 try {
-  backend = backends.getBackend(process.env.SAGARTAN_BACKEND || 'raj-mtmd');
+  backend = backends.getBackend(process.env.SAGARTAN_BACKEND || backends.DEFAULT_BACKEND);
 } catch (err) {
   console.error(`Startup failed: ${err.message}`);
   process.exit(1);
@@ -317,3 +318,18 @@ server.listen(PORT, HOST, () => {
       : 'ffmpeg: not found (backend-supported formats are passed directly)'
   );
 });
+
+// Graceful shutdown: stop any persistent backend process (no orphans).
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent({ event: 'server.shutdown', signal, backendId: backend.id });
+  try {
+    if (typeof backend.close === 'function') backend.close();
+  } catch { /* ignore cleanup errors */ }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
