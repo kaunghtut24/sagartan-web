@@ -30,6 +30,8 @@
   <input type="file" id="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.opus,.webm">
   <button id="transcribe" disabled>Transcribe</button>
   <button id="copy" disabled>Copy</button>
+  <button id="exportTxt" disabled>Export .txt</button>
+  <button id="exportMd" disabled>Export .md</button>
 </div>
 
 <div class="row" style="gap:1rem; align-items:flex-end;">
@@ -55,6 +57,8 @@
   const fileInput = document.getElementById('file');
   const transcribeBtn = document.getElementById('transcribe');
   const copyBtn = document.getElementById('copy');
+  const exportTxtBtn = document.getElementById('exportTxt');
+  const exportMdBtn = document.getElementById('exportMd');
   const recordBtn = document.getElementById('recordBtn');
   const recStatus = document.getElementById('recStatus');
   const output = document.getElementById('output');
@@ -73,10 +77,18 @@
   }
 
   // Shared response handling for transcribe results (file or mic uploads).
+  // Enable/disable Copy / Export buttons based on whether a transcript exists.
+  function updateTranscriptButtons() {
+    const hasText = !!output.value;
+    copyBtn.disabled = !hasText;
+    exportTxtBtn.disabled = !hasText;
+    exportMdBtn.disabled = !hasText;
+  }
+
   function applyTranscribeResult(payload) {
     hideProgress();
     output.value = payload.transcript || '';
-    copyBtn.disabled = !output.value;
+    updateTranscriptButtons();
     const timings = payload.timings || {};
     const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
     statusEl.textContent =
@@ -120,6 +132,34 @@
       output.setAttribute('readonly', '');
     }
     statusEl.textContent = 'Copied to clipboard.';
+  });
+
+  // ---- Export transcript as .txt or .md ----
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  exportTxtBtn.addEventListener('click', () => {
+    const text = output.value;
+    if (!text) return;
+    const blob = new Blob([text], { type: 'text/plain' });
+    downloadBlob(blob, 'transcript.txt');
+  });
+
+  exportMdBtn.addEventListener('click', () => {
+    const text = output.value;
+    if (!text) return;
+    // Keep the transcript verbatim inside a fenced code block.
+    const md = '# SagarTan transcript\n\n```\n' + text + '\n```\n';
+    const blob = new Blob([md], { type: 'text/markdown' });
+    downloadBlob(blob, 'transcript.md');
   });
 
   // ---- WAV encoder: 16-bit PCM mono @ 16kHz Float32 -> WAV Blob ----
@@ -261,6 +301,8 @@
     setError('');
     output.value = '';
     copyBtn.disabled = true;
+    exportTxtBtn.disabled = true;
+    exportMdBtn.disabled = true;
     transcribeBtn.disabled = true;
     statusEl.textContent = `Transcribing ${file.name} — this can take a while…`;
 
