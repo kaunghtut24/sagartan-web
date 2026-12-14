@@ -193,6 +193,24 @@
     return result;
   }
 
+  // Convert an AudioBuffer (from decodeAudioData) to a WAV Blob (16-bit PCM).
+  function audioBufferToWavBlob(audioBuffer) {
+    const numChannels = audioBuffer.numberOfChannels;
+    const sampleRate = audioBuffer.sampleRate;
+    const numFrames = audioBuffer.length;
+    const bytes = new Uint8Array(numFrames * numChannels * 2);
+    let offset = 0;
+    for (let i = 0; i < numFrames; i++) {
+      for (let c = 0; c < numChannels; c++) {
+        const s = Math.max(-1, Math.min(1, audioBuffer.getChannelData(c)[i]));
+        const sample = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        bytes[offset++] = sample & 0xFF;
+        bytes[offset++] = (sample >> 8) & 0xFF;
+      }
+    }
+    return buildWAV(bytes, sampleRate, numChannels);
+  }
+
   function sendFileForTranscription(file) {
     const form = new FormData();
     form.append('audio', file);
@@ -242,31 +260,22 @@
       .then(localStream => {
         stream = localStream;
 
-        // Resample any mic rate to 16 kHz mono via OfflineAudioContext
-        const offlineCtx = new OfflineAudioContext(1, 16000 * 5, 16000); // up to 5 s
-        const source = offlineCtx.createMediaStreamSource(stream);
-        source.connect(offlineCtx.destination);
-
+        // Record via MediaRecorder (webm/opus), collect chunks, then
+        // decode the webm/opus blob to an AudioBuffer and encode it
+        // as WAV (the backend resamples WAV to 16 kHz).
+        const recordedChunks = [];
         mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
         mediaRecorder.onstop = async () => {
-          return offlineCtx.startRendering().then(pcmBuffer => {
-            // Float32 -> Int16 PCM
-            const length = pcmBuffer.length;
-            const numBytes = length * 2;
-            const u8 = new Uint8Array(numBytes);
-            for (let i = 0; i < length; i++) {
-              const s = Math.max(-1, Math.min(1, pcmBuffer[i]));
-              const sample = s < 0 ? s * 0x8000 : s * 0x7FFF;
-              u8.set([
-                sample & 0xFF,
-                (sample >> 8) & 0xFF
-              ], i * 2);
-            }
-            const wavBlob = buildWAV(u8, 16000, 1);
-            const wavFile = new File([wavBlob], 'recording.wav', { type: 'audio/wav' });
-            sendFileForTranscription(wavFile);
-          });
+          if (recordedChunks.length === 0) return;
+          const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+          const arrayBuffer = await blob.arrayBuffer();
+          const audioBuffer = await new AudioContext().decodeAudioData(arrayBuffer);
+          const wavBlob = audioBufferToWavBlob(audioBuffer);
+          const wavFile = new File([wavBlob], 'recording.wav', { type: 'audio/wav' });
+          sendFileForTranscription(wavFile);
         };
 
         mediaRecorder.start(1000);
