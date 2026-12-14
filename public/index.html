@@ -15,10 +15,13 @@
   #health { color: #555; font-size: .9rem; white-space: pre-wrap; }
   textarea { width: 100%; font-size: 1.05rem; }
   .hint { color: #777; font-size: .85rem; }
+  .recording { color: #b00; animation: pulse 1s infinite; }
+  @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
 </style>
 </head>
 <body>
-<h1>SagarTan Web <span class="hint">(Windows MVP — file transcription)</span></h1>
+
+<h1>SagarTan Web <span class="hint">(Windows MVP — file & mic transcription)</span></h1>
 
 <div id="health">Checking backend…</div>
 
@@ -26,6 +29,11 @@
   <input type="file" id="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.opus,.webm">
   <button id="transcribe" disabled>Transcribe</button>
   <button id="copy" disabled>Copy</button>
+</div>
+
+<div class="row" style="gap:1rem; align-items:flex-end;">
+  <button id="recordBtn" disabled>Record</button>
+  <span id="recStatus" class="hint">Click Record (or upload a file)</span>
 </div>
 
 <div id="status"></div>
@@ -44,27 +52,34 @@
   const fileInput = document.getElementById('file');
   const transcribeBtn = document.getElementById('transcribe');
   const copyBtn = document.getElementById('copy');
+  const recordBtn = document.getElementById('recordBtn');
+  const recStatus = document.getElementById('recStatus');
   const output = document.getElementById('output');
   const statusEl = document.getElementById('status');
   const errorEl = document.getElementById('error');
   const healthEl = document.getElementById('health');
 
+  // Recording state (module scope so cleanup can reach it)
+  let mediaRecorder = null;
+  let stream = null;
+
   function setError(message) {
     errorEl.textContent = message || '';
   }
 
+  // ---- File input ----
   fileInput.addEventListener('change', () => {
     transcribeBtn.disabled = !fileInput.files.length;
     setError('');
   });
 
+  // ---- Copy to clipboard ----
   copyBtn.addEventListener('click', async () => {
     const text = output.value;
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Fallback for older browsers / non-secure contexts.
       output.removeAttribute('readonly');
       output.select();
       document.execCommand('copy');
@@ -73,7 +88,144 @@
     statusEl.textContent = 'Copied to clipboard.';
   });
 
-  transcribeBtn.addEventListener('click', async () => {
+  // ---- WAV encoder: 16-bit PCM mono @ 16kHz Float32 -> WAV Blob ----
+  function buildWAV(pcmData, sampleRate, numChannels) {
+    const header = new ArrayBuffer(44);
+    const view = new DataView(header);
+    view.setUint8(0, 0x52); // 'R'
+    view.setUint8(1, 0x49); // 'I'
+    view.setUint8(2, 0x46); // 'F'
+    view.setUint8(3, 0x46); // 'F'
+    view.setUint32(4, 36 + pcmData.length, true); // overall size
+    view.setUint8(8, 0x57); // 'W'
+    view.setUint8(9, 0x41); // 'A'
+    view.setUint8(10, 0x56); // 'V'
+    view.setUint8(11, 0x45); // 'E'
+    view.setUint32(12, 17, true); // fmt chunk size
+    view.setUint16(16, 1, true); // PCM
+    view.setUint16(18, numChannels, true);
+    view.setUint32(20, sampleRate, true);
+    view.setUint32(24, sampleRate * numChannels * 2, true); // byte rate
+    view.setUint16(26, numChannels * 2, true); // block align
+    view.setUint16(28, 16, true); // bits per sample
+    view.setUint32(32, 0x64617461, true); // 'data'
+    view.setUint32(36, pcmData.length, true); // data size
+
+    const wav = new Uint8Array(header);
+    const pcmView = new Uint8Array(pcmData);
+    const result = new Uint8Array(44 + pcmData.length);
+    result.set(wav);
+    result.set(pcmView, 44);
+    return result;
+  }
+
+  function sendFileForTranscription(file) {
+    const form = new FormData();
+    form.append('audio', file);
+
+    fetch('/transcribe', { method: 'POST', body: form })
+      .then(res => {
+        if (!res.ok) {
+          return res.json().then(e => { throw new Error((e.error && e.error.message) || `HTTP ${res.status}`); });
+        }
+        return res.json();
+      })
+      .then(payload => {
+        output.value = payload.transcript || '';
+        copyBtn.disabled = !output.value;
+        const timings = payload.timings || {};
+        const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
+        statusEl.textContent =
+          `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
+          `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
+          (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
+      })
+      .catch(err => {
+        setError(err.message || 'Transcription failed.');
+        statusEl.textContent = '';
+      })
+      .finally(() => {
+        transcribeBtn.disabled = !fileInput.files.length;
+        recordBtn.disabled = false;
+        recStatus.textContent = 'Click Record (or upload a file)';
+        recStatus.classList.remove('recording');
+        if (mediaRecorder) {
+          mediaRecorder.stop();
+          mediaRecorder = null;
+        }
+        if (stream) {
+          stream.getTracks().forEach(t => t.stop());
+          stream = null;
+        }
+      });
+  }
+
+  // ---- Mic capture -> Web Audio resample (16 kHz mono) -> WAV -> /transcribe ----
+  function recordAndTranscribe() {
+    transcribeBtn.disabled = true;
+    recordBtn.disabled = true;
+    recStatus.textContent = 'Listening…';
+    recStatus.classList.add('recording');
+
+    stream = null;
+    mediaRecorder = null;
+
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(localStream => {
+        stream = localStream;
+
+        // Resample any mic rate to 16 kHz mono via OfflineAudioContext
+        const offlineCtx = new OfflineAudioContext(1, 16000 * 5, 16000); // up to 5 s
+        const source = offlineCtx.createMediaStreamSource(stream);
+        source.connect(offlineCtx.destination);
+
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+
+        mediaRecorder.onstop = async () => {
+          return offlineCtx.startRendering().then(pcmBuffer => {
+            // Float32 -> Int16 PCM
+            const length = pcmBuffer.length;
+            const numBytes = length * 2;
+            const u8 = new Uint8Array(numBytes);
+            for (let i = 0; i < length; i++) {
+              const s = Math.max(-1, Math.min(1, pcmBuffer[i]));
+              const sample = s < 0 ? s * 0x8000 : s * 0x7FFF;
+              u8.set([
+                sample & 0xFF,
+                (sample >> 8) & 0xFF
+              ], i * 2);
+            }
+            const wavBlob = buildWAV(u8, 16000, 1);
+            const wavFile = new File([wavBlob], 'recording.wav', { type: 'audio/wav' });
+            sendFileForTranscription(wavFile);
+          });
+        };
+
+        mediaRecorder.start(1000);
+        recStatus.textContent = 'Recording… (max 5 s)';
+
+        // Auto-stop after 5 s
+        setTimeout(() => {
+          if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            mediaRecorder.stop();
+          }
+        }, 5000);
+      })
+      .catch(err => {
+        setError('Microphone access denied or unavailable: ' + err.message);
+        recStatus.textContent = 'Mic unavailable';
+        recStatus.classList.remove('recording');
+        transcribeBtn.disabled = false;
+        recordBtn.disabled = false;
+        stream = null;
+        mediaRecorder = null;
+      });
+  }
+
+  // ---- Button handlers ----
+  recordBtn.addEventListener('click', recordAndTranscribe);
+
+  transcribeBtn.addEventListener('click', () => {
     const file = fileInput.files[0];
     if (!file) return;
     setError('');
@@ -85,32 +237,33 @@
     const form = new FormData();
     form.append('audio', file);
 
-    try {
-      const res = await fetch('/transcribe', { method: 'POST', body: form });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const message =
-          (payload.error && payload.error.message) ||
-          `Transcription failed (HTTP ${res.status}).`;
-        throw new Error(message);
-      }
-      output.value = payload.transcript || '';
-      copyBtn.disabled = !output.value;
-      const timings = payload.timings || {};
-      const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
-      statusEl.textContent =
-        `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
-        `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
-        (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
-    } catch (err) {
-      setError(String(err && err.message ? err.message : err));
-      statusEl.textContent = '';
-    } finally {
-      transcribeBtn.disabled = !fileInput.files.length;
-    }
+    fetch('/transcribe', { method: 'POST', body: form })
+      .then(res => {
+        if (!res.ok) {
+          return res.json().then(e => { throw new Error((e.error && e.error.message) || `HTTP ${res.status}`); });
+        }
+        return res.json();
+      })
+      .then(payload => {
+        output.value = payload.transcript || '';
+        copyBtn.disabled = !output.value;
+        const timings = payload.timings || {};
+        const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
+        statusEl.textContent =
+          `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
+          `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
+          (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
+      })
+      .catch(err => {
+        setError(String(err && err.message ? err.message : err));
+        statusEl.textContent = '';
+      })
+      .finally(() => {
+        transcribeBtn.disabled = !fileInput.files.length;
+      });
   });
 
-  // Backend diagnostics so missing pieces are obvious before transcribing.
+  // Backend diagnostics on load
   (async () => {
     try {
       const res = await fetch('/health');
@@ -137,5 +290,6 @@
     }
   })();
 </script>
+
 </body>
 </html>

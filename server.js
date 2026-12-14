@@ -228,7 +228,7 @@ function handleCapabilities(res) {
     features: {
       fileTranscription: true,
       copyToClipboard: true,
-      liveMicrophone: false,
+      liveMicrophone: true,
       streamingPartials: false,
       speakerDiarization: false,
       backendSelectionUI: false,
