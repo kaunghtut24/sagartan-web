@@ -336,7 +336,11 @@
       if (xhr.status >= 200 && xhr.status < 300 && payload && payload.transcript !== undefined) {
         applyTranscribeResult(payload);
       } else {
-        const message = (payload && payload.error && payload.error.message) || `Transcription failed (HTTP ${xhr.status}).`;
+        const errObj = (payload && payload.error) || {};
+        let message = errObj.message || `Transcription failed (HTTP ${xhr.status}).`;
+        if (errObj.details && errObj.details.rawBackendOutput) {
+          message += '\n\nBackend output:\n' + errObj.details.rawBackendOutput;
+        }
         setError(message);
         statusEl.textContent = '';
         hideProgress();

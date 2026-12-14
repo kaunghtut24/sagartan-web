@@ -72,7 +72,10 @@ function sendJson(res, status, payload) {
 
 function sendError(res, err, requestId) {
   const error = { code: err.code || 'INTERNAL_ERROR', message: String(err.message || err) };
-  if (err.audioStages) error.details = { audioStages: err.audioStages };
+  const details = {};
+  if (err.audioStages) details.audioStages = err.audioStages;
+  if (err.raw) details.rawBackendOutput = err.raw;
+  if (Object.keys(details).length) error.details = details;
   sendJson(res, err.status || 500, { requestId, error });
 }
 
@@ -252,6 +255,19 @@ const server = http.createServer(async (req, res) => {
         'Content-Length': html.length,
       });
       res.end(html);
+    } else if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+      // Minimal 1x1 transparent PNG so browsers stop 404ing.
+      const ico = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4' +
+          '890000000d49444154789c63000100000005000100c00cf80000000049454e44ae426082',
+        'hex'
+      );
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': ico.length,
+        'Cache-Control': 'no-cache',
+      });
+      res.end(ico);
     } else if (req.method === 'GET' && url.pathname === '/health') {
       handleHealth(res);
     } else if (req.method === 'GET' && url.pathname === '/capabilities') {
