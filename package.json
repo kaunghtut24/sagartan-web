@@ -1,0 +1,14 @@
+{
+  "name": "sagartan-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SagarTan Windows MVP: local web UI + Node.js server transcribing audio files through a generic backend interface (current: Raj 0.6B via llama.cpp mtmd-cli spike). Zero npm dependencies.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "download-assets": "node scripts/download-assets.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

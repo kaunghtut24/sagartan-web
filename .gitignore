@@ -1,0 +1,7 @@
+# Downloaded runtime assets (binaries + models) — fetch via: npm run download-assets
+runtime/
+# Optional user-supplied ffmpeg
+tools/
+node_modules/
+*.log
+.DS_Store

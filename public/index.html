@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SagarTan Web — Burmese/English transcription (MVP)</title>
+<style>
+  body { font-family: system-ui, Segoe UI, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; }
+  .row { display: flex; gap: .5rem; align-items: center; margin: .75rem 0; flex-wrap: wrap; }
+  button { padding: .45rem 1rem; font-size: 1rem; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .5; }
+  #status { color: #555; min-height: 1.2em; }
+  #error { color: #b00020; white-space: pre-wrap; }
+  #health { color: #555; font-size: .9rem; white-space: pre-wrap; }
+  textarea { width: 100%; font-size: 1.05rem; }
+  .hint { color: #777; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>SagarTan Web <span class="hint">(Windows MVP — file transcription)</span></h1>
+
+<div id="health">Checking backend…</div>
+
+<div class="row">
+  <input type="file" id="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.opus,.webm">
+  <button id="transcribe" disabled>Transcribe</button>
+  <button id="copy" disabled>Copy</button>
+</div>
+
+<div id="status"></div>
+<div id="error"></div>
+
+<label for="output">Transcript</label>
+<textarea id="output" rows="10" readonly placeholder="Transcribed text will appear here…"></textarea>
+
+<p class="hint">
+  Runs entirely on this machine. Model: Raj 0.6B (Qwen3-ASR). Inference is
+  process-per-request, so allow a few seconds per second of audio. Very long
+  files may exceed the model's context in this MVP.
+</p>
+
+<script>
+  const fileInput = document.getElementById('file');
+  const transcribeBtn = document.getElementById('transcribe');
+  const copyBtn = document.getElementById('copy');
+  const output = document.getElementById('output');
+  const statusEl = document.getElementById('status');
+  const errorEl = document.getElementById('error');
+  const healthEl = document.getElementById('health');
+
+  function setError(message) {
+    errorEl.textContent = message || '';
+  }
+
+  fileInput.addEventListener('change', () => {
+    transcribeBtn.disabled = !fileInput.files.length;
+    setError('');
+  });
+
+  copyBtn.addEventListener('click', async () => {
+    const text = output.value;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for older browsers / non-secure contexts.
+      output.removeAttribute('readonly');
+      output.select();
+      document.execCommand('copy');
+      output.setAttribute('readonly', '');
+    }
+    statusEl.textContent = 'Copied to clipboard.';
+  });
+
+  transcribeBtn.addEventListener('click', async () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    setError('');
+    output.value = '';
+    copyBtn.disabled = true;
+    transcribeBtn.disabled = true;
+    statusEl.textContent = `Transcribing ${file.name} — this can take a while…`;
+
+    const form = new FormData();
+    form.append('audio', file);
+
+    try {
+      const res = await fetch('/transcribe', { method: 'POST', body: form });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message =
+          (payload.error && payload.error.message) ||
+          `Transcription failed (HTTP ${res.status}).`;
+        throw new Error(message);
+      }
+      output.value = payload.transcript || '';
+      copyBtn.disabled = !output.value;
+      const timings = payload.timings || {};
+      const fmt = (ms) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '?');
+      statusEl.textContent =
+        `Done in ${fmt(timings.totalMs)} (inference ${fmt(timings.transcribeMs)}` +
+        `, queue ${fmt(timings.queueWaitMs)}) · model: ${payload.modelName || 'unknown'}` +
+        (payload.audio && payload.audio.normalizedByFfmpeg ? ' · audio normalized with ffmpeg' : '');
+    } catch (err) {
+      setError(String(err && err.message ? err.message : err));
+      statusEl.textContent = '';
+    } finally {
+      transcribeBtn.disabled = !fileInput.files.length;
+    }
+  });
+
+  // Backend diagnostics so missing pieces are obvious before transcribing.
+  (async () => {
+    try {
+      const res = await fetch('/health');
+      const health = await res.json();
+      const lines = [];
+      if (health.ok) {
+        lines.push(
+          `Backend ready · ${health.backendId} · model: ${health.modelName}` +
+            (health.executionModel ? ` · ${health.executionModel}` : '')
+        );
+      } else {
+        lines.push('Backend incomplete. Missing:');
+        for (const item of health.missing || []) lines.push(`  - ${item}`);
+        lines.push('Run: npm run download-assets, then restart the server.');
+      }
+      lines.push(
+        health.ffmpeg
+          ? `ffmpeg found: ${health.ffmpeg}`
+          : 'ffmpeg not found — WAV/MP3/FLAC work directly; other formats need ffmpeg.'
+      );
+      healthEl.textContent = lines.join('\n');
+    } catch {
+      healthEl.textContent = 'Could not reach the server health check.';
+    }
+  })();
+</script>
+</body>
+</html>
