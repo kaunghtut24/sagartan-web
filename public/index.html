@@ -175,7 +175,7 @@
     view.setUint8(9, 0x41); // 'A'
     view.setUint8(10, 0x56); // 'V'
     view.setUint8(11, 0x45); // 'E'
-    view.setUint32(12, 17, true); // fmt chunk size
+    view.setUint32(12, 16, true); // fmt chunk size (PCM: 2+2+4+4+2+2)
     view.setUint16(16, 1, true); // PCM
     view.setUint16(18, numChannels, true);
     view.setUint32(20, sampleRate, true);
